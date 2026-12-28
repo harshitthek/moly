@@ -1,0 +1,71 @@
+name: Sidebar 53 verification
+on:
+  push:
+    branches: [test/53-sidebar-sessions]
+
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+        if: ${{ !cancelled() }}
+      - run: npm run format:check
+        if: ${{ !cancelled() }}
+      - run: npm test -- --retry=1
+        if: ${{ !cancelled() }}
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci
+      - name: Prepare identical fixtures and dependencies
+        run: |
+          node -v
+          lscpu | grep 'Model name'
+          git worktree add --detach "$RUNNER_TEMP/before" cfa6b947defc23c8d1477f126cbd272a531fe771
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/before/node_modules"
+          cp .github/sidebar-53.mjs tests/renderer/sidebar-53.test.ts
+          cp tests/renderer/sidebar-{53,order,orchestrator-fold}.test.ts "$RUNNER_TEMP/before/tests/renderer/"
+      - name: Verify the two performance regressions fail on the original
+        run: |
+          cd "$RUNNER_TEMP/before"
+          if npm test -- tests/renderer/sidebar-{order,orchestrator-fold}.test.ts -t 'only sorts live|does not scan all' --no-color > "$RUNNER_TEMP/control.log" 2>&1; then
+            cat "$RUNNER_TEMP/control.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/control.log"
+          grep -q '2 failed' "$RUNNER_TEMP/control.log"
+      - name: Check affected suites on the fix
+        if: ${{ !cancelled() }}
+        run: npm test -- tests/renderer/sidebar tests/renderer/orchestrator-rows.test.ts tests/main/{board-model,sessions,sidebar-order}.test.ts --exclude tests/renderer/sidebar-53.test.ts
+      - name: Measure session updates in the mounted sidebar
+        if: ${{ !cancelled() }}
+        run: |
+          for revision in before after after before; do
+            if [ "$revision" = before ]; then cd "$RUNNER_TEMP/before"; else cd "$GITHUB_WORKSPACE"; fi
+            REVISION="$revision" npm test -- tests/renderer/sidebar-53.test.ts --no-color
+          done
